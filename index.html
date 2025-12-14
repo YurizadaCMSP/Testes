@@ -1,0 +1,490 @@
+<!doctype html>
+
+<!--
+  Yn emergência - Single-file web app
+  Arquivo: yn-emergencia.html
+  Descrição: Aplicação web responsiva que captura localização do usuário com alta precisão (enableHighAccuracy), atualiza mapa a cada 1s, exibe recursos de segurança e permite acionar números de emergência com confirmação.
+
+  Observações importantes (leia):
+  - A precisão real depende do dispositivo (GPS), navegador e permissões do usuário. Nem todos os dispositivos conseguem 1 metro de precisão.
+  - O app NÃO disca automaticamente; usa links tel: e sms: com confirmação para evitar acionamentos acidentais.
+  - Para testes locais, sirva via HTTP(S) (algumas APIs de localização só funcionam em https ou localhost).
+
+  Desenvolvedor: código produzido como resposta ao pedido do usuário.
+--><html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Yn emergência</title>  <!-- Google Fonts: Nunito + Inter (combina bem) -->  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@300;400;700;800&family=Inter:wght@300;400;600&display=swap" rel="stylesheet">  <!-- Leaflet CSS (mapa) -->  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-sA+Yv8R7w2wX1oK6v0k2q3c1jQ1q0k3gYh/0tG6rgKM=" crossorigin=""/>  <style>
+    :root{
+      --bg: #f6fbff;
+      --card: #ffffff;
+      --accent: #0077cc;
+      --accent-2: #00aaff;
+      --danger: #e03b3b;
+      --muted: #6b7280;
+      --glass: rgba(255,255,255,0.7);
+      --shadow: 0 6px 20px rgba(20,30,70,0.08);
+      font-family: 'Nunito', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+    }
+
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,var(--bg),#eef7ff);color:#0f1724}
+    .app{max-width:1100px;margin:20px auto;padding:18px;}
+    header{display:flex;align-items:center;gap:18px}
+
+    .brand{display:flex;align-items:center;gap:12px}
+    .logo{width:64px;height:64px;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent-2));display:flex;align-items:center;justify-content:center;color:white;font-weight:800;font-size:20px;box-shadow:var(--shadow)}
+    h1{margin:0;font-size:20px}
+    p.lead{margin:0;color:var(--muted);font-size:13px}
+
+    main{margin-top:14px;display:grid;grid-template-columns:1fr 380px;gap:16px}
+
+    /* mapa e controles */
+    .card{background:var(--card);border-radius:14px;padding:12px;box-shadow:var(--shadow);}
+    #map{height:640px;border-radius:12px;overflow:hidden}
+
+    .controls{display:flex;flex-direction:column;gap:12px}
+    .status{display:flex;flex-direction:column;gap:6px}
+
+    .row{display:flex;gap:8px;align-items:center}
+    .btn{display:inline-flex;align-items:center;gap:8px;padding:10px 12px;border-radius:10px;border:0;background:var(--accent);color:white;font-weight:600;cursor:pointer}
+    .btn.secondary{background:transparent;border:1px solid #e6eef6;color:var(--accent);}
+    .btn.danger{background:linear-gradient(180deg,#ff5b5b,#e03b3b)}
+    .btn.ghost{background:transparent;color:var(--muted);border-radius:8px;padding:8px}
+
+    .emergency-list{display:flex;flex-direction:column;gap:8px}
+    .emergency-card{display:flex;justify-content:space-between;align-items:center;padding:10px;border-radius:10px;background:linear-gradient(180deg,#fff,#fbfcff);border:1px solid #eef6ff}
+    .phone{font-weight:700}
+    .when{font-size:12px;color:var(--muted)}
+
+    .meta{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+
+    footer{margin-top:16px;text-align:center;color:var(--muted);font-size:13px}
+
+    /* mobile responsiveness */
+    @media(max-width:980px){
+      main{grid-template-columns:1fr;}
+      #map{height:420px}
+    }
+
+    /* small helpers */
+    .muted{color:var(--muted)}
+    .kbd{background:#f3f6fb;border-radius:6px;padding:6px 8px;font-weight:700;font-size:13px}
+
+    /* modal */
+    .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,0.32);display:none;align-items:center;justify-content:center}
+    .modal{background:var(--card);padding:18px;border-radius:12px;min-width:320px;box-shadow:0 12px 40px rgba(10,20,60,0.2)}
+    .modal.show{display:flex}
+
+    /* tiny animations */
+    .pulse{animation:pulse 2s infinite}
+    @keyframes pulse{0%{transform:scale(1)}50%{transform:scale(1.03)}100%{transform:scale(1)}}
+
+    .chip{padding:6px 10px;border-radius:999px;background:#f3f8ff;border:1px solid #e6f0ff;font-weight:700}
+
+  </style></head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden>Yn</div>
+        <div>
+          <h1>Yn emergência</h1>
+          <p class="lead">Proteção rápida — mapa em tempo real e opções de contato de emergência</p>
+        </div>
+      </div>
+    </header><main>
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <div style="display:flex;gap:12px;align-items:center">
+        <div class="chip">Tecnológico · Responsivo</div>
+        <div class="muted">Atualização: 1s · Precisão alvo: 1m</div>
+      </div>
+
+      <div>
+        <button id="btnToggleFollow" class="btn secondary">Seguir</button>
+        <button id="btnCenter" class="btn ghost">Centralizar</button>
+      </div>
+    </div>
+
+    <div id="map" aria-label="Mapa Yn emergência"></div>
+
+    <div style="display:flex;justify-content:space-between;margin-top:10px;gap:12px">
+      <div class="meta">
+        <div id="coord" class="muted">Lat: — , Lng: —</div>
+        <div id="acc" class="muted">Precisão: — m</div>
+        <div id="time" class="muted">Última atualização: —</div>
+      </div>
+
+      <div style="display:flex;gap:8px">
+        <button id="btnCopy" class="btn secondary">Copiar coords</button>
+        <button id="btnShare" class="btn">Compartilhar</button>
+      </div>
+    </div>
+
+  </section>
+
+  <aside class="controls">
+    <div class="card">
+      <h3 style="margin:0 0 8px 0">Ações de segurança</h3>
+      <div class="status">
+
+        <div class="row">
+          <button id="sosBtn" class="btn danger">SOS — Acionar emergência</button>
+          <div style="flex:1;text-align:right" class="muted">Modo de acionamento com confirmação</div>
+        </div>
+
+        <div style="border-top:1px dashed #eef6ff;padding-top:10px">
+          <div style="font-weight:700;margin-bottom:6px">Opções rápidas</div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <button id="btnSms" class="btn secondary">Enviar SMS SOS</button>
+            <button id="btnCopyLink" class="btn ghost">Gerar link de localização</button>
+          </div>
+        </div>
+
+        <div style="border-top:1px dashed #eef6ff;padding-top:10px">
+          <div style="font-weight:700;margin-bottom:6px">Números de emergência (BR)</div>
+          <div class="emergency-list">
+            <div class="emergency-card">
+              <div>
+                <div class="phone">190</div>
+                <div class="when">Polícia — quando houver ameaça à integridade ou crime em andamento</div>
+              </div>
+              <div>
+                <button class="btn" data-phone="190">Ligar</button>
+              </div>
+            </div>
+
+            <div class="emergency-card">
+              <div>
+                <div class="phone">192</div>
+                <div class="when">Ambulância — emergências médicas</div>
+              </div>
+              <div>
+                <button class="btn" data-phone="192">Ligar</button>
+              </div>
+            </div>
+
+            <div class="emergency-card">
+              <div>
+                <div class="phone">193</div>
+                <div class="when">Bombeiros — incêndio, salvamento</div>
+              </div>
+              <div>
+                <button class="btn" data-phone="193">Ligar</button>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 8px 0">Informações do dispositivo</h3>
+      <div class="meta">
+        <div id="permissionState">Permissão: —</div>
+        <div id="gpsState">GPS: —</div>
+        <div id="note" class="muted">Observação: precisão depende de hardware e ambiente (ex.: céu aberto).</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 8px 0">Configurações</h3>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <label class="row"><input id="chkFollow" type="checkbox" checked/> Seguir localização</label>
+        <label class="row"><input id="chkHighAcc" type="checkbox" checked/> Alto desempenho (enableHighAccuracy)</label>
+        <label class="row"><input id="chkPoll" type="checkbox" checked/> Forçar atualização a cada 1s</label>
+        <div style="font-size:12px;color:var(--muted)">Aviso: atualizações a cada 1s podem consumir bateria.</div>
+      </div>
+    </div>
+
+  </aside>
+</main>
+
+<footer>
+  <div>Yn emergência — protótipo web · Permissões de localização requeridas</div>
+</footer>
+
+  </div>  <!-- Modal confirmação -->  <div id="modalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div id="modal" class="modal" role="document">
+      <div id="modalTitle" style="font-weight:800;margin-bottom:6px">Confirmar ação</div>
+      <div id="modalBody" style="margin-bottom:12px">Tem certeza que deseja ligar para <span id="modalPhone" style="font-weight:700"></span> ?</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button id="modalCancel" class="btn secondary">Cancelar</button>
+        <button id="modalConfirm" class="btn danger">Confirmar e Ligar</button>
+      </div>
+    </div>
+  </div>  <!-- Leaflet JS -->  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-o9N1j8kGk6k8Y3tV3q0v8v6v5m8c5s2t5r9gkGk6k8k=" crossorigin=""></script>  <script>
+    // Yn emergência - app logic
+    // Arquitetura: módulo único para facilitar cópia/colagem. Comentários em PT-BR.
+
+    const App = (function(){
+      // Estado
+      const state = {
+        watchId: null,
+        pollTimer: null,
+        follow: true,
+        highAccuracy: true,
+        forcePoll: true,
+        lastPos: null,
+      };
+
+      // Map setup
+      const map = L.map('map', {zoomControl:true, attributionControl:false}).setView([-15.793889, -47.882778], 13);
+      const tile = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19}).addTo(map);
+
+      // Marker and accuracy circle
+      const markerIcon = L.divIcon({className: 'yn-marker', html: '<svg width="36" height="36" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z" fill="#0077cc"/><circle cx="12" cy="9" r="2.5" fill="#fff"/></svg>'});
+      const marker = L.marker([0,0],{icon:markerIcon}).addTo(map).setOpacity(0);
+      const accuracyCircle = L.circle([0,0],{radius:0, color:'#0077cc', opacity:0.12, fillOpacity:0.06}).addTo(map);
+
+      // UI elements
+      const coordEl = document.getElementById('coord');
+      const accEl = document.getElementById('acc');
+      const timeEl = document.getElementById('time');
+      const btnCopy = document.getElementById('btnCopy');
+      const btnShare = document.getElementById('btnShare');
+      const btnToggleFollow = document.getElementById('btnToggleFollow');
+      const btnCenter = document.getElementById('btnCenter');
+      const chkFollow = document.getElementById('chkFollow');
+      const chkHighAcc = document.getElementById('chkHighAcc');
+      const chkPoll = document.getElementById('chkPoll');
+      const permissionState = document.getElementById('permissionState');
+      const gpsState = document.getElementById('gpsState');
+      const btnsPhone = document.querySelectorAll('[data-phone]');
+      const modalBackdrop = document.getElementById('modalBackdrop');
+      const modalPhone = document.getElementById('modalPhone');
+      const modalConfirm = document.getElementById('modalConfirm');
+      const modalCancel = document.getElementById('modalCancel');
+      const sosBtn = document.getElementById('sosBtn');
+      const btnSms = document.getElementById('btnSms');
+      const btnCopyLink = document.getElementById('btnCopyLink');
+      const btnToggleFollowUI = document.getElementById('btnToggleFollow');
+
+      // Utilidades
+      function fmt(n, d=6){return Number(n).toFixed(d)}
+      function nowIso(){return new Date().toLocaleString();}
+
+      // Atualiza UI de posição
+      function updateUI(pos){
+        if(!pos) return;
+        const {latitude, longitude, accuracy} = pos.coords;
+        coordEl.textContent = `Lat: ${fmt(latitude,6)} , Lng: ${fmt(longitude,6)}`;
+        accEl.textContent = `Precisão: ${Math.round(accuracy)} m`;
+        timeEl.textContent = `Última atualização: ${nowIso()}`;
+        gpsState.textContent = `Última precisão: ${Math.round(accuracy)} m`;
+      }
+
+      // Atualiza mapa com animação
+      function updateMap(pos){
+        const {latitude, longitude, accuracy} = pos.coords;
+        const latlng = [latitude, longitude];
+        state.lastPos = pos;
+
+        marker.setLatLng(latlng).setOpacity(1);
+        accuracyCircle.setLatLng(latlng).setRadius(accuracy);
+
+        if(state.follow){
+          // escolher zoom com base na precisão
+          const zoom = accuracy < 5 ? 18 : (accuracy < 20 ? 16 : 15);
+          map.setView(latlng, zoom, {animate:true, duration:0.6});
+        }
+      }
+
+      // Pegando posição — tentativa com watchPosition + fallback polling
+      function startTracking(){
+        stopTracking();
+        const opts = {enableHighAccuracy: state.highAccuracy, maximumAge:0, timeout:10000};
+
+        if('permissions' in navigator){
+          // tentar verificar permissão
+          navigator.permissions.query({name:'geolocation'}).then(res=>{
+            permissionState.textContent = `Permissão: ${res.state}`;
+            res.onchange = ()=> permissionState.textContent = `Permissão: ${res.state}`;
+          }).catch(()=>{});
+        }
+
+        if('geolocation' in navigator){
+          try{
+            state.watchId = navigator.geolocation.watchPosition(pos=>{
+              updateUI(pos);
+              updateMap(pos);
+            }, errorHandler, opts);
+          }catch(e){
+            console.warn('watchPosition falhou:',e);
+          }
+
+          // Polling for 1s (se selecionado)
+          if(state.forcePoll){
+            state.pollTimer = setInterval(()=>{
+              navigator.geolocation.getCurrentPosition(pos=>{
+                updateUI(pos);
+                updateMap(pos);
+              }, errorHandler, opts);
+            }, 1000);
+          }
+
+        }else{
+          permissionState.textContent = 'Geolocation não suportado';
+        }
+      }
+
+      function stopTracking(){
+        if(state.watchId !== null && 'geolocation' in navigator) navigator.geolocation.clearWatch(state.watchId);
+        state.watchId = null;
+        if(state.pollTimer) {clearInterval(state.pollTimer); state.pollTimer = null}
+      }
+
+      function errorHandler(err){
+        console.error('Erro de localização',err);
+        permissionState.textContent = `Erro: ${err.message}`;
+      }
+
+      // copiar coords
+      btnCopy.addEventListener('click', ()=>{
+        if(!state.lastPos){alert('Localização ainda não disponível');return}
+        const {latitude, longitude} = state.lastPos.coords;
+        const txt = `${latitude},${longitude}`;
+        navigator.clipboard.writeText(txt).then(()=>alert('Coordenadas copiadas: '+txt)).catch(()=>alert('Falha ao copiar'));
+      });
+
+      // compartilhar coords (Web Share API quando disponível)
+      btnShare.addEventListener('click', async ()=>{
+        if(!state.lastPos){alert('Localização ainda não disponível');return}
+        const {latitude, longitude, accuracy} = state.lastPos.coords;
+        const url = `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=18/${latitude}/${longitude}`;
+        const text = `Minha localização (aprox. ${Math.round(accuracy)}m): ${latitude.toFixed(6)}, ${longitude.toFixed(6)} \n${url}`;
+        if(navigator.share){
+          try{ await navigator.share({title:'Minha localização - Yn emergência', text, url}); }
+          catch(e){ alert('Compartilhamento cancelado ou não disponível') }
+        }else{
+          // fallback: copiar para clipboard e avisar
+          navigator.clipboard.writeText(text).then(()=>alert('Informação copiada para a área de transferência')).catch(()=>alert('Falha ao copiar'));
+        }
+      });
+
+      // centralizar manualmente
+      btnCenter.addEventListener('click', ()=>{
+        if(!state.lastPos){alert('Localização ainda não disponível');return}
+        const {latitude, longitude} = state.lastPos.coords;
+        map.setView([latitude, longitude], 17, {animate:true});
+      });
+
+      // seguir toggle
+      chkFollow.addEventListener('change', e=>{ state.follow = e.target.checked; btnToggleFollowUI.textContent = state.follow ? 'Seguir' : 'Parar de seguir';});
+      btnToggleFollowUI.addEventListener('click', ()=>{chkFollow.checked = !chkFollow.checked; chkFollow.dispatchEvent(new Event('change'))});
+
+      // alta precisão
+      chkHighAcc.addEventListener('change', e=>{ state.highAccuracy = e.target.checked; restartTracking(); });
+      // polling
+      chkPoll.addEventListener('change', e=>{ state.forcePoll = e.target.checked; restartTracking(); });
+
+      function restartTracking(){ startTracking(); }
+
+      // ligar com confirmação: abrir modal, depois usar tel:
+      let pendingPhone = null;
+      btnsPhone.forEach(b=>{
+        b.addEventListener('click', ()=>{
+          const phone = b.dataset.phone;
+          pendingPhone = phone;
+          modalPhone.textContent = phone;
+          showModal();
+        });
+      });
+
+      modalConfirm.addEventListener('click', ()=>{
+        if(!pendingPhone) return hideModal();
+        // ao confirmar, criar link tel: e redirecionar
+        const telLink = `tel:${pendingPhone}`;
+        hideModal();
+        // abrir em nova janela para manter controle
+        window.location.href = telLink;
+      });
+      modalCancel.addEventListener('click', hideModal);
+
+      function showModal(){ modalBackdrop.style.display = 'flex'; modalBackdrop.classList.add('show'); modalBackdrop.focus(); }
+      function hideModal(){ modalBackdrop.style.display = 'none'; modalBackdrop.classList.remove('show'); pendingPhone = null; }
+
+      // SOS: abrir escolha entre ligar e sms
+      sosBtn.addEventListener('click', ()=>{
+        const escolha = confirm('Acionar SOS - Deseja ligar diretamente para 192 (Ambulância)? Cancel para ver outras opções.');
+        if(escolha){
+          // confirmar novamente para evitar erros
+          pendingPhone = '192'; modalPhone.textContent = pendingPhone; showModal();
+        }else{
+          // abrir opções (copiar link/compartilhar)
+          if(!state.lastPos){alert('Localização não disponível.');return}
+          const {latitude, longitude, accuracy} = state.lastPos.coords;
+          const url = `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=18/${latitude}/${longitude}`;
+          const sms = `SOS! Estou em ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (aprox ${Math.round(accuracy)}m) - ${url}`;
+          const send = confirm('Enviar SMS com sua localização? (OK = sim)');
+          if(send){
+            // sms:URL - funciona em dispositivos móveis
+            const smsLink = `sms:?body=${encodeURIComponent(sms)}`;
+            window.location.href = smsLink;
+          }
+        }
+      });
+
+      // botão enviar SMS direto
+      btnSms.addEventListener('click', ()=>{
+        if(!state.lastPos){alert('Localização não disponível');return}
+        const {latitude, longitude, accuracy} = state.lastPos.coords;
+        const url = `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=18/${latitude}/${longitude}`;
+        const sms = `SOS! Estou em ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (aprox ${Math.round(accuracy)}m) - ${url}`;
+        const smsLink = `sms:?body=${encodeURIComponent(sms)}`;
+        window.location.href = smsLink;
+      });
+
+      // gerar link de localização (copiar)
+      btnCopyLink.addEventListener('click', ()=>{
+        if(!state.lastPos){alert('Localização não disponível');return}
+        const {latitude, longitude} = state.lastPos.coords;
+        const url = `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=18/${latitude}/${longitude}`;
+        navigator.clipboard.writeText(url).then(()=>alert('Link copiado!')).catch(()=>alert('Falha ao copiar'));
+      });
+
+      // botao de toggle follow já mapeado em cima
+
+      // compartilhar direto com Web Share (usado no btnShare)
+
+      // inicialização
+      function init(){
+        // iniciar tracking
+        state.follow = chkFollow.checked;
+        state.highAccuracy = chkHighAcc.checked;
+        state.forcePoll = chkPoll.checked;
+        startTracking();
+
+        // acessibilidade: fechar modal com Esc
+        document.addEventListener('keydown', (ev)=>{ if(ev.key === 'Escape') hideModal(); });
+
+        // detectar disponibilidade de geolocation
+        if(!('geolocation' in navigator)){
+          permissionState.textContent = 'Geolocation não suportado neste navegador.';
+        }
+
+        // small UX: center map when first position arrives
+        let first = true;
+        const originalUpdate = updateMap;
+        updateMap = function(pos){
+          originalUpdate(pos);
+          if(first){ first=false; map.setZoom(17); }
+        }
+
+        // mostrar nota de precisão alvo
+        const note = document.getElementById('note');
+        note.textContent = 'Objetivo: precisão de 1 metro. Isso depende do GPS/GLONASS do dispositivo.';
+      }
+
+      // Expor funções para debug (opcional)
+      return {init, startTracking, stopTracking, state};
+    })();
+
+    // Inicia app
+    App.init();
+  </script>
+</body>
+</html>
